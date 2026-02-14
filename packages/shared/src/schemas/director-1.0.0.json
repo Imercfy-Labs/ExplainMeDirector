@@ -1,0 +1,60 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["directorVersion", "language", "grade", "targetDurationSec", "segments", "globalRules"],
+  "properties": {
+    "directorVersion": { "const": "1.0.0" },
+    "language": { "type": "string" },
+    "grade": { "type": "number" },
+    "targetDurationSec": { "type": "number", "minimum": 1 },
+    "globalRules": { "type": "object" },
+    "segments": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 30,
+      "items": {
+        "type": "object",
+        "required": ["segmentId", "role", "startHintSec", "durationSec", "shot", "narrationText"],
+        "properties": {
+          "segmentId": { "type": "string" },
+          "role": { "enum": ["HOOK", "EXPLAIN", "EXAMPLE", "RECAP"] },
+          "startHintSec": { "type": "number", "minimum": 0 },
+          "durationSec": { "type": "number", "minimum": 0.1 },
+          "shot": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": { "enum": ["FULL_TUTOR", "HALF_TUTOR_VISUAL", "FULL_VISUAL"] },
+              "cameraPreset": { "type": "string" },
+              "transitionIn": { "enum": ["CUT", "FADE", "SLIDE"] },
+              "transitionOut": { "enum": ["CUT", "FADE", "SLIDE"] }
+            }
+          },
+          "narrationText": { "type": "string" },
+          "subtitleText": { "type": "string" },
+          "visualPlan": {
+            "type": "object",
+            "properties": {
+              "backgroundType": { "enum": ["IMAGE", "VIDEO"] },
+              "assetPrompt": { "type": "string" },
+              "assetId": { "type": "string" }
+            }
+          },
+          "overlays": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "startMs", "endMs"],
+              "properties": {
+                "id": { "type": "string" },
+                "type": { "type": "string" },
+                "startMs": { "type": "number", "minimum": 0, "maximum": 12000 },
+                "endMs": { "type": "number", "minimum": 0, "maximum": 12000 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
