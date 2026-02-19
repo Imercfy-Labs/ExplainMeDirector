@@ -6,6 +6,10 @@ import { ApproveDto } from './dto/approve.dto';
 import { RenderDto } from './dto/render.dto';
 import { SignUploadDto } from './dto/sign-upload.dto';
 import { RenderCompleteDto } from './dto/render-complete.dto';
+import { GenerateDirectorDto } from './dto/generate-director.dto';
+import { RegenerateSegmentDto } from './dto/regenerate-segment.dto';
+import { GenerateTtsDto } from './dto/generate-tts.dto';
+import { GenerateImageDto } from './dto/generate-image.dto';
 
 @Controller('explain-me')
 export class ExplainMeController {
@@ -23,12 +27,69 @@ export class ExplainMeController {
     }
   }
 
+  @Get('packages/:packageId')
+  async getPackage(@Param('packageId') packageId: string) {
+    return this.explainMe.getPackage(packageId);
+  }
+
   @Get('packages/:packageId/versions/:version')
   async getVersion(
     @Param('packageId') packageId: string,
     @Param('version', ParseIntPipe) version: number,
   ) {
     return this.explainMe.getVersion(packageId, version);
+  }
+
+  @Get('packages/:packageId/versions/:version/jobs')
+  async getVersionJobs(
+    @Param('packageId') packageId: string,
+    @Param('version', ParseIntPipe) version: number,
+  ) {
+    return this.explainMe.getVersionJobs(packageId, version);
+  }
+
+  @Post('packages/:packageId/versions/:version/generate-director')
+  async generateDirector(
+    @Param('packageId') packageId: string,
+    @Param('version', ParseIntPipe) version: number,
+    @Body() dto: GenerateDirectorDto,
+  ) {
+    return this.explainMe.generateDirector(packageId, version, {
+      subject: dto.subject,
+      grade: dto.grade,
+      lessonTitle: dto.lessonTitle,
+      conceptTitle: dto.conceptTitle,
+      language: dto.language,
+      targetDurationSec: dto.targetDurationSec,
+      conceptText: dto.conceptText,
+    });
+  }
+
+  @Post('packages/:packageId/versions/:version/regenerate-segment')
+  async regenerateSegment(
+    @Param('packageId') packageId: string,
+    @Param('version', ParseIntPipe) version: number,
+    @Body() dto: RegenerateSegmentDto,
+  ) {
+    return this.explainMe.regenerateSegment(packageId, version, dto.segmentId, dto.instruction);
+  }
+
+  @Post('packages/:packageId/versions/:version/generate-tts')
+  async generateTts(
+    @Param('packageId') packageId: string,
+    @Param('version', ParseIntPipe) version: number,
+    @Body() dto: GenerateTtsDto,
+  ) {
+    return this.explainMe.generateTts(packageId, version, dto.segmentId, dto.voice);
+  }
+
+  @Post('packages/:packageId/versions/:version/generate-image')
+  async generateImage(
+    @Param('packageId') packageId: string,
+    @Param('version', ParseIntPipe) version: number,
+    @Body() dto: GenerateImageDto,
+  ) {
+    return this.explainMe.generateImage(packageId, version, dto.segmentId, dto.prompt);
   }
 
   @Post('packages/:packageId/versions/:version/generate-stub')
@@ -84,6 +145,14 @@ export class ExplainMeController {
       audioCodec: render.audioCodec,
     });
     return { ok: true, status: 'PUBLISHED', publishedManifestUrl: null };
+  }
+
+  @Get('packages/:packageId/versions/:version/export')
+  async exportManifest(
+    @Param('packageId') packageId: string,
+    @Param('version', ParseIntPipe) version: number,
+  ) {
+    return this.explainMe.getExportManifest(packageId, version);
   }
 
   @Post('uploads/sign')

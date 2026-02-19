@@ -30,11 +30,16 @@ Create `apps/api/.env` or set:
 - `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD` — Redis for BullMQ (defaults: localhost:6379)
 - `STUB_PREVIEW_MP4_URL` — URL to a sample MP4 for stub render (e.g. Big Buck Bunny sample)
 - `STUB_CAPTIONS_VTT_URL` — optional sample VTT URL
+- `GEMINI_API_KEY` or `GOOGLE_API_KEY` — Google Gemini API key for **Generate with Gemini** (optional; use **Generate Stub** otherwise)
+- `GEMINI_MODEL` — optional; defaults to `gemini-1.5-flash`
+- `FIREBASE_STORAGE_BUCKET` — optional; for uploading preview/assets to Firebase Storage
 - `PORT` — API port (default 3001)
 
 ### Admin Web (`apps/admin-web`)
 
 - `NEXT_PUBLIC_API_URL` — API base URL (default `http://localhost:3001/api`)
+- `NEXT_PUBLIC_FIREBASE_PROJECT_ID` — Firebase project ID (default `explainmedirector`)
+- `NEXT_PUBLIC_USE_FUNCTIONS_EMULATOR` — Set to `true` to use Firebase Functions emulator (default `false`)
 
 ## Run locally
 
@@ -73,11 +78,11 @@ Response: `{"packageId":"pkg_xxx","version":1,"status":"DRAFT"}`
 
 2. Open in browser: `http://localhost:3000/admin/explainme/<packageId>/v/1/director`
 
-3. Click **Generate Stub Draft**, then edit segments, **Save Draft**, **Approve**, **Render & Publish**. After ~5s the stub worker sets the preview URL and the video appears.
+3. Click **Generate with Gemini** (with `GEMINI_API_KEY` set) or **Generate Stub Draft**, then edit segments, **Save Draft**, **Approve**, **Render & Publish**. After ~5s the stub worker sets the preview URL and the video appears. Use **Export manifest** to download Director JSON + metadata.
 
 ## Structure
 
-- `apps/api` — Nest.js API (ExplainMe controller, Firebase Firestore, BullMQ render queue + stub worker)
+- `apps/api` — Nest.js API (ExplainMe: packages, versions, jobs, generate-director via Gemini, save draft, approve, render, export; Firebase Firestore + optional Storage; BullMQ render queue + stub worker)
 - `apps/admin-web` — Next.js Director page (Timeline, Preview, Inspector)
 - `packages/shared` — Director JSON schema, types, quality validators
 - `docs/cursor` — Cursor AI spec files

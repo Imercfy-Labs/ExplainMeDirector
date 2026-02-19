@@ -1,0 +1,49 @@
+rules_version = '2';
+// ExplainMe Director — Firestore security rules
+// Deploy with: firebase deploy --only firestore:rules
+// For local development with Admin SDK (apps/api), the emulator or service account bypasses these.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper: true if user is signed in (use when you add Firebase Auth to the app)
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    // Custom claims for role (set via Admin SDK or your auth backend)
+    function hasRole(role) {
+      return isAuthenticated() && request.auth.token.role == role;
+    }
+    function isCreatorOrAdmin() {
+      return hasRole('creator') || hasRole('admin');
+    }
+    function isAdmin() {
+      return hasRole('admin');
+    }
+
+    match /explainme_packages/{packageId} {
+      // Read: allow authenticated users
+      allow read: if isAuthenticated();
+      // Write: only creators and admins
+      allow create: if isCreatorOrAdmin();
+      allow update, delete: if isCreatorOrAdmin();
+
+      match /versions/{versionId} {
+        // Read: authenticated users
+        allow read: if isAuthenticated();
+        // Write: creators and admins for DRAFT/NEEDS_REVIEW edits
+        allow create, update: if isCreatorOrAdmin();
+        // Approve/publish fields restricted to admin only (enforced in app logic)
+        // Delete: admin only
+        allow delete: if isAdmin();
+
+        match /jobs/{jobId} {
+          // Read for authenticated users
+          allow read: if isAuthenticated();
+          // Write typically from backend only (service account bypasses rules)
+          // For client writes, restrict to backend service account
+          allow write: if false;  // Jobs should only be written by backend/Functions
+        }
+      }
+    }
+  }
+}

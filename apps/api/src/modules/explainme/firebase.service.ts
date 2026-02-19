@@ -39,4 +39,12 @@ export class FirebaseService implements OnModuleInit {
   versionRef(packageId: string, version: number): admin.firestore.DocumentReference {
     return this.versionsCol(packageId).doc(String(version));
   }
+
+  jobsCol(packageId: string, version: number): admin.firestore.CollectionReference {
+    return this.versionRef(packageId, version).collection('jobs');
+  }
+
+  jobRef(packageId: string, version: number, jobId: string): admin.firestore.DocumentReference {
+    return this.jobsCol(packageId, version).doc(jobId);
+  }
 }

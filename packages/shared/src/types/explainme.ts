@@ -19,6 +19,16 @@ export interface DirectorOverlay {
   [key: string]: unknown;
 }
 
+/** Per-segment TTS options for Gemini TTS (voice, language, style, rate, pitch). */
+export interface TtsOptions {
+  model?: string;
+  voice?: string;
+  languageCode?: string;
+  stylePrompt?: string;
+  speakingRate?: number;
+  pitch?: number;
+}
+
 export interface DirectorSegment {
   segmentId: string;
   role: SegmentRole;
@@ -38,6 +48,9 @@ export interface DirectorSegment {
     assetId?: string;
   };
   overlays?: DirectorOverlay[];
+  imageUrl?: string;
+  audioUrl?: string;
+  ttsOptions?: TtsOptions;
   [key: string]: unknown;
 }
 

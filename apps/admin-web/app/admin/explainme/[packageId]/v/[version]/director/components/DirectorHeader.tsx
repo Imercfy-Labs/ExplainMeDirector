@@ -8,6 +8,7 @@ type Props = {
   onSaveDraft: () => void;
   onApprove: () => void;
   onRender: () => void;
+  onExport?: () => void;
   saving?: boolean;
   canEdit: boolean;
   canApprove: boolean;
@@ -22,6 +23,7 @@ export function DirectorHeader({
   onSaveDraft,
   onApprove,
   onRender,
+  onExport,
   saving,
   canEdit,
   canApprove,
@@ -44,6 +46,14 @@ export function DirectorHeader({
         >
           {status}
         </span>
+        {onExport && (
+          <button
+            onClick={onExport}
+            className="rounded border border-white/20 bg-white/5 px-3 py-1.5 text-sm hover:bg-white/10"
+          >
+            Export manifest
+          </button>
+        )}
         <button
           onClick={onSaveDraft}
           disabled={!canEdit || saving}

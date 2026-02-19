@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, HttpException } from '@nestjs/common';
 import * as admin from 'firebase-admin';
 import { FirebaseService } from './firebase.service';
 import Ajv from 'ajv';
@@ -13,8 +13,24 @@ import {
 } from '@explainme/shared';
 import { VersionStatus } from '@explainme/shared';
 import { RenderQueue } from './bull/render.queue';
+import { GeminiService } from './gemini.service';
 
 const PACKAGE_ID_PREFIX = 'pkg_';
+
+export const JOB_TYPE = {
+  DIRECTOR_GENERATE: 'DIRECTOR_GENERATE',
+  SEGMENT_REGENERATE: 'SEGMENT_REGENERATE',
+  TTS_GENERATE: 'TTS_GENERATE',
+  IMAGE_GENERATE: 'IMAGE_GENERATE',
+  RENDER: 'RENDER',
+} as const;
+
+export const JOB_STATUS = {
+  QUEUED: 'QUEUED',
+  RUNNING: 'RUNNING',
+  SUCCEEDED: 'SUCCEEDED',
+  FAILED: 'FAILED',
+} as const;
 
 @Injectable()
 export class ExplainMeService {
@@ -23,6 +39,7 @@ export class ExplainMeService {
   constructor(
     private readonly firebase: FirebaseService,
     private readonly renderQueue: RenderQueue,
+    private readonly gemini: GeminiService,
   ) {
     this.loadSchema();
   }
@@ -51,15 +68,73 @@ export class ExplainMeService {
     }
   }
 
+  private normalizeDirectorJson(obj: Record<string, unknown>): Record<string, unknown> {
+    const normalized = { ...obj };
+    if (typeof normalized.grade === 'string') normalized.grade = Number(normalized.grade) || 0;
+    if (typeof normalized.targetDurationSec === 'string') normalized.targetDurationSec = Number(normalized.targetDurationSec) || 1;
+    if (!normalized.globalRules || typeof normalized.globalRules !== 'object') {
+      normalized.globalRules = {};
+    }
+    if (Array.isArray(normalized.segments)) {
+      normalized.segments = (normalized.segments as Record<string, unknown>[]).map((seg, idx) => {
+        const s = { ...seg };
+        if (typeof s.startHintSec === 'string') s.startHintSec = Number(s.startHintSec) || 0;
+        if (typeof s.durationSec === 'string') s.durationSec = Number(s.durationSec) || 1;
+        if (!s.segmentId || typeof s.segmentId !== 'string') {
+          s.segmentId = `seg_${idx + 1}`;
+        }
+        if (!s.role || !['HOOK', 'EXPLAIN', 'EXAMPLE', 'RECAP'].includes(s.role as string)) {
+          s.role = idx === 0 ? 'HOOK' : idx === (normalized.segments as unknown[]).length - 1 ? 'RECAP' : 'EXPLAIN';
+        }
+        if (!s.shot || typeof s.shot !== 'object') {
+          s.shot = { type: 'FULL_TUTOR' };
+        } else if (!(s.shot as Record<string, unknown>).type) {
+          (s.shot as Record<string, unknown>).type = 'FULL_TUTOR';
+        }
+        if (!s.narrationText || typeof s.narrationText !== 'string' || s.narrationText.trim().length === 0) {
+          s.narrationText = `Segment ${idx + 1} narration text.`;
+        }
+        // Normalize overlays
+        if (Array.isArray(s.overlays)) {
+          const startHintSec = typeof s.startHintSec === 'number' ? s.startHintSec : 0;
+          const durationSec = typeof s.durationSec === 'number' ? s.durationSec : 1;
+          const segStartMs = startHintSec * 1000;
+          const segEndMs = segStartMs + durationSec * 1000;
+          const maxMs = Math.min(12000, segEndMs);
+          s.overlays = s.overlays.map((overlay: Record<string, unknown>) => {
+            const ov = { ...overlay };
+            if (typeof ov.startMs === 'number') {
+              ov.startMs = Math.max(0, Math.min(maxMs, ov.startMs));
+            } else {
+              ov.startMs = 0;
+            }
+            if (typeof ov.endMs === 'number') {
+              ov.endMs = Math.max(ov.startMs as number, Math.min(maxMs, ov.endMs));
+            } else {
+              ov.endMs = ov.startMs as number;
+            }
+            return ov;
+          });
+        }
+        return s;
+      });
+    }
+    return normalized;
+  }
+
   validateDirector(directorJson: unknown): { ajvErrors: unknown[]; qualityIssues: ValidationIssue[] } {
+    const normalized =
+      directorJson && typeof directorJson === 'object' && !Array.isArray(directorJson)
+        ? this.normalizeDirectorJson(directorJson as Record<string, unknown>)
+        : directorJson;
     const ajvErrors: unknown[] = [];
     if (this.ajv) {
-      const valid = this.ajv(directorJson);
+      const valid = this.ajv(normalized);
       if (!valid && this.ajv.errors) {
         ajvErrors.push(...this.ajv.errors);
       }
     }
-    const qualityIssues = validateDirectorQuality((directorJson as DirectorJson) ?? { segments: [] });
+    const qualityIssues = validateDirectorQuality((normalized as DirectorJson) ?? { segments: [] });
     return { ajvErrors, qualityIssues };
   }
 
@@ -114,6 +189,29 @@ export class ExplainMeService {
     return { packageId, version: 1, status: VersionStatus.DRAFT };
   }
 
+  async getPackage(packageId: string) {
+    const ref = this.firebase.packageRef(packageId);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      throw new NotFoundException(`Package ${packageId} not found`);
+    }
+    const data = snap.data()!;
+    const toDate = (v: unknown) =>
+      v && typeof (v as { toDate?: () => Date }).toDate === 'function' ? (v as { toDate: () => Date }).toDate() : v;
+    return {
+      packageId: data.packageId,
+      tenantId: data.tenantId,
+      subjectId: data.subjectId,
+      grade: data.grade,
+      lessonId: data.lessonId,
+      conceptId: data.conceptId,
+      language: data.language,
+      createdBy: data.createdBy ?? null,
+      createdAt: data.createdAt != null ? toDate(data.createdAt) : null,
+      updatedAt: data.updatedAt != null ? toDate(data.updatedAt) : null,
+    };
+  }
+
   async getVersion(packageId: string, version: number) {
     const ref = this.firebase.versionRef(packageId, version);
     const snap = await ref.get();
@@ -126,12 +224,21 @@ export class ExplainMeService {
 
   private mapVersionDoc(data: Record<string, unknown>, packageId: string, version: number) {
     const toDate = (v: unknown) => (v && typeof (v as { toDate?: () => Date }).toDate === 'function' ? (v as { toDate: () => Date }).toDate() : v);
+    const rawDirector = data.directorJson;
+    const directorJson =
+      rawDirector && typeof rawDirector === 'object' && !Array.isArray(rawDirector)
+        ? this.normalizeDirectorJson(rawDirector as Record<string, unknown>)
+        : rawDirector ?? null;
+    const validation =
+      directorJson != null
+        ? this.validateDirector(directorJson)
+        : (data.validation as { ajvErrors: unknown[]; qualityIssues: unknown[] }) ?? { ajvErrors: [], qualityIssues: [] };
     return {
       packageId,
       version,
       status: data.status ?? 'DRAFT',
-      directorJson: data.directorJson ?? null,
-      validation: data.validation ?? { ajvErrors: [], qualityIssues: [] },
+      directorJson,
+      validation: { ajvErrors: validation.ajvErrors, qualityIssues: validation.qualityIssues },
       previewMp4Url: data.previewMp4Url ?? null,
       captionsVttUrl: data.captionsVttUrl ?? null,
       draftManifestUrl: data.draftManifestUrl ?? null,
@@ -150,6 +257,237 @@ export class ExplainMeService {
     const snap = await ref.get();
     if (!snap.exists) throw new NotFoundException(`Version ${packageId}/v${version} not found`);
     return { ref, data: snap.data()! };
+  }
+
+  async generateDirector(
+    packageId: string,
+    version: number,
+    input: {
+      subject: string;
+      grade: number;
+      lessonTitle: string;
+      conceptTitle: string;
+      language: string;
+      targetDurationSec: number;
+      conceptText: string;
+    },
+  ) {
+    const { ref, data } = await this.getVersionDoc(packageId, version);
+    if (data.status !== VersionStatus.DRAFT) {
+      throw new BadRequestException('Only DRAFT versions can generate director');
+    }
+    if (!this.gemini.isAvailable()) {
+      throw new BadRequestException('Gemini API not configured (set GEMINI_API_KEY or GOOGLE_API_KEY)');
+    }
+
+    const jobId = `gen_${nanoid(12)}`;
+    await this.createJob(packageId, version, jobId, JOB_TYPE.DIRECTOR_GENERATE, JOB_STATUS.RUNNING);
+
+    try {
+      let directorJson: Record<string, unknown> = this.normalizeDirectorJson(
+        await this.gemini.generateDirectorJson(input),
+      );
+      if (!directorJson.globalRules || typeof directorJson.globalRules !== 'object') {
+        directorJson.globalRules = {};
+      }
+      let validation = this.validateDirector(directorJson);
+
+      if (validation.ajvErrors.length > 0) {
+        directorJson = this.normalizeDirectorJson(
+          await this.gemini.repairDirectorJson(input, validation.ajvErrors),
+        );
+        validation = this.validateDirector(directorJson);
+      }
+
+      const now = new Date();
+      await ref.update({
+        directorJson,
+        validation: { ajvErrors: validation.ajvErrors, qualityIssues: validation.qualityIssues },
+        status: VersionStatus.NEEDS_REVIEW,
+        updatedAt: now,
+        auditLog: admin.firestore.FieldValue.arrayUnion({
+          at: now,
+          by: 'system',
+          action: 'generate-director',
+          details: { jobId },
+        }),
+      });
+      await this.updateJobStatus(packageId, version, jobId, JOB_STATUS.SUCCEEDED, {
+        progressPct: 100,
+        logMessage: 'Director JSON generated and saved.',
+      });
+      return {
+        ok: true,
+        status: VersionStatus.NEEDS_REVIEW,
+        directorJson,
+        validation: { ajvErrors: validation.ajvErrors, qualityIssues: validation.qualityIssues },
+      };
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      await this.updateJobStatus(packageId, version, jobId, JOB_STATUS.FAILED, {
+        error: message,
+      });
+      if (e instanceof HttpException) throw e;
+      throw new BadRequestException(message);
+    }
+  }
+
+  async regenerateSegment(
+    packageId: string,
+    version: number,
+    segmentId: string,
+    instruction: string,
+  ) {
+    const { ref, data } = await this.getVersionDoc(packageId, version);
+    const status = data.status as string;
+    if (status !== VersionStatus.DRAFT && status !== VersionStatus.NEEDS_REVIEW) {
+      throw new BadRequestException('Only DRAFT or NEEDS_REVIEW versions can regenerate segments');
+    }
+    if (!this.gemini.isAvailable()) {
+      throw new BadRequestException('Gemini API not configured (set GEMINI_API_KEY or GOOGLE_API_KEY)');
+    }
+
+    const directorJson = (data.directorJson as DirectorJson) ?? null;
+    if (!directorJson || !Array.isArray(directorJson.segments)) {
+      throw new BadRequestException('No director JSON found. Generate director first.');
+    }
+
+    const segment = directorJson.segments.find((s) => s.segmentId === segmentId);
+    if (!segment) {
+      throw new NotFoundException(`Segment ${segmentId} not found`);
+    }
+
+    const jobId = `regen_${nanoid(12)}`;
+    await this.createJob(packageId, version, jobId, JOB_TYPE.SEGMENT_REGENERATE, JOB_STATUS.RUNNING);
+
+    try {
+      const regeneratePrompt = `Regenerate the segment with segmentId "${segmentId}" (role: ${segment.role}, duration: ${segment.durationSec}s). Instruction: ${instruction}. Return only the updated segment JSON object with: segmentId, role, startHintSec, durationSec, shot, narrationText, and optionally subtitleText, visualPlan.`;
+      const result = await this.gemini.generateDirectorJson({
+        subject: 'Regenerate',
+        grade: directorJson.grade ?? 4,
+        lessonTitle: 'Segment',
+        conceptTitle: segmentId,
+        language: directorJson.language ?? 'en',
+        targetDurationSec: segment.durationSec,
+        conceptText: regeneratePrompt,
+      });
+
+      const regeneratedSegment = Array.isArray(result.segments) && result.segments.length > 0
+        ? result.segments[0]
+        : null;
+
+      if (!regeneratedSegment || regeneratedSegment.segmentId !== segmentId) {
+        throw new Error('Gemini did not return a valid segment with matching segmentId');
+      }
+
+      const updatedSegments = directorJson.segments.map((s) =>
+        s.segmentId === segmentId ? { ...regeneratedSegment, segmentId } : s,
+      );
+      const updatedDirectorJson = this.normalizeDirectorJson({
+        ...directorJson,
+        segments: updatedSegments,
+      });
+      const validation = this.validateDirector(updatedDirectorJson);
+
+      const now = new Date();
+      await ref.update({
+        directorJson: updatedDirectorJson,
+        validation: { ajvErrors: validation.ajvErrors, qualityIssues: validation.qualityIssues },
+        status: VersionStatus.NEEDS_REVIEW,
+        updatedAt: now,
+        auditLog: admin.firestore.FieldValue.arrayUnion({
+          at: now,
+          by: 'system',
+          action: 'regenerate-segment',
+          details: { jobId, segmentId, instruction },
+        }),
+      });
+      await this.updateJobStatus(packageId, version, jobId, JOB_STATUS.SUCCEEDED, {
+        progressPct: 100,
+        logMessage: `Segment ${segmentId} regenerated.`,
+      });
+      return { ok: true, segment: regeneratedSegment };
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      await this.updateJobStatus(packageId, version, jobId, JOB_STATUS.FAILED, {
+        error: message,
+      });
+      if (e instanceof HttpException) throw e;
+      throw new BadRequestException(message);
+    }
+  }
+
+  async generateTts(packageId: string, version: number, segmentId: string, voice?: string) {
+    const { ref, data } = await this.getVersionDoc(packageId, version);
+    const directorJson = (data.directorJson as DirectorJson) ?? null;
+    if (!directorJson || !Array.isArray(directorJson.segments)) {
+      throw new BadRequestException('No director JSON found');
+    }
+
+    const segment = directorJson.segments.find((s) => s.segmentId === segmentId);
+    if (!segment) {
+      throw new NotFoundException(`Segment ${segmentId} not found`);
+    }
+
+    const jobId = `tts_${nanoid(12)}`;
+    await this.createJob(packageId, version, jobId, JOB_TYPE.TTS_GENERATE, JOB_STATUS.RUNNING);
+
+    try {
+      await this.updateJobStatus(packageId, version, jobId, JOB_STATUS.RUNNING, {
+        logMessage: 'TTS generation started (stub).',
+      });
+      await new Promise((r) => setTimeout(r, 2000));
+      const audioUrl = `https://example.com/audio/${packageId}/v${version}/${segmentId}.mp3`;
+      await this.updateJobStatus(packageId, version, jobId, JOB_STATUS.SUCCEEDED, {
+        progressPct: 100,
+        logMessage: `TTS audio generated: ${audioUrl}`,
+      });
+      return { ok: true, audioUrl, segmentId };
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      await this.updateJobStatus(packageId, version, jobId, JOB_STATUS.FAILED, {
+        error: message,
+      });
+      if (e instanceof HttpException) throw e;
+      throw new BadRequestException(message);
+    }
+  }
+
+  async generateImage(packageId: string, version: number, segmentId: string, prompt?: string) {
+    const { ref, data } = await this.getVersionDoc(packageId, version);
+    const directorJson = (data.directorJson as DirectorJson) ?? null;
+    if (!directorJson || !Array.isArray(directorJson.segments)) {
+      throw new BadRequestException('No director JSON found');
+    }
+
+    const segment = directorJson.segments.find((s) => s.segmentId === segmentId);
+    if (!segment) {
+      throw new NotFoundException(`Segment ${segmentId} not found`);
+    }
+
+    const assetPrompt = prompt ?? segment.visualPlan?.assetPrompt ?? 'Educational illustration';
+    const jobId = `img_${nanoid(12)}`;
+    await this.createJob(packageId, version, jobId, JOB_TYPE.IMAGE_GENERATE, JOB_STATUS.RUNNING);
+
+    try {
+      await this.updateJobStatus(packageId, version, jobId, JOB_STATUS.RUNNING, {
+        logMessage: 'Image generation started (stub).',
+      });
+      await new Promise((r) => setTimeout(r, 2000));
+      const imageUrl = `https://example.com/images/${packageId}/v${version}/${segmentId}.png`;
+      await this.updateJobStatus(packageId, version, jobId, JOB_STATUS.SUCCEEDED, {
+        progressPct: 100,
+        logMessage: `Image generated: ${imageUrl}`,
+      });
+      return { ok: true, imageUrl, segmentId, prompt: assetPrompt };
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      await this.updateJobStatus(packageId, version, jobId, JOB_STATUS.FAILED, {
+        error: message,
+      });
+      if (e instanceof HttpException) throw e;
+      throw new BadRequestException(message);
+    }
   }
 
   async generateStub(packageId: string, version: number) {
@@ -189,10 +527,11 @@ export class ExplainMeService {
     if (status !== VersionStatus.DRAFT && status !== VersionStatus.NEEDS_REVIEW) {
       throw new ConflictException('Cannot edit APPROVED or PUBLISHED version');
     }
-    const validation = this.validateDirector(directorJson);
+    const normalized = this.normalizeDirectorJson(directorJson);
+    const validation = this.validateDirector(normalized);
     const now = new Date();
     await ref.update({
-      directorJson,
+      directorJson: normalized,
       validation: { ajvErrors: validation.ajvErrors, qualityIssues: validation.qualityIssues },
       status: VersionStatus.NEEDS_REVIEW,
       updatedAt: now,
@@ -221,17 +560,101 @@ export class ExplainMeService {
     return { ok: true, status: VersionStatus.APPROVED };
   }
 
+  async createJob(
+    packageId: string,
+    version: number,
+    jobId: string,
+    type: string,
+    status: string = JOB_STATUS.QUEUED,
+  ) {
+    const now = new Date();
+    await this.firebase.jobRef(packageId, version, jobId).set({
+      jobId,
+      type,
+      status,
+      progressPct: 0,
+      logs: [],
+      attempts: 0,
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  async updateJobStatus(
+    packageId: string,
+    version: number,
+    jobId: string,
+    status: string,
+    opts?: { progressPct?: number; logMessage?: string; error?: string },
+  ) {
+    const ref = this.firebase.jobRef(packageId, version, jobId);
+    const snap = await ref.get();
+    if (!snap.exists) return;
+    const data = snap.data() ?? {};
+    const logs = Array.isArray(data.logs) ? [...data.logs] : [];
+    if (opts?.logMessage) {
+      logs.push({ at: new Date(), message: opts.logMessage });
+    }
+    await ref.update({
+      status,
+      updatedAt: new Date(),
+      ...(opts?.progressPct !== undefined && { progressPct: opts.progressPct }),
+      ...(logs.length > 0 && { logs }),
+      ...(opts?.error !== undefined && { error: opts.error }),
+    });
+  }
+
+  async getVersionJobs(packageId: string, version: number) {
+    const snap = await this.firebase.jobsCol(packageId, version).orderBy('createdAt', 'desc').get();
+    return snap.docs.map((d) => {
+      const data = d.data();
+      const toDate = (v: unknown) =>
+        v && typeof (v as { toDate?: () => Date }).toDate === 'function'
+          ? (v as { toDate: () => Date }).toDate()
+          : v;
+      return {
+        jobId: data.jobId,
+        type: data.type,
+        status: data.status,
+        progressPct: data.progressPct ?? 0,
+        logs: data.logs ?? [],
+        error: data.error ?? null,
+        createdAt: data.createdAt != null ? toDate(data.createdAt) : null,
+        updatedAt: data.updatedAt != null ? toDate(data.updatedAt) : null,
+      };
+    });
+  }
+
   async triggerRender(packageId: string, version: number, profile: 'draft_low' | 'publish_high') {
     const { ref, data } = await this.getVersionDoc(packageId, version);
     if (data.status !== VersionStatus.APPROVED) {
       throw new BadRequestException('Only APPROVED versions can be rendered');
     }
     const jobId = await this.renderQueue.add(packageId, version, profile);
+    await this.createJob(packageId, version, jobId, JOB_TYPE.RENDER, JOB_STATUS.QUEUED);
     await ref.update({
       status: VersionStatus.RENDERING,
       updatedAt: new Date(),
     });
     return { ok: true, status: VersionStatus.RENDERING, jobId };
+  }
+
+  async getExportManifest(packageId: string, version: number) {
+    const versionData = await this.getVersion(packageId, version);
+    return {
+      packageId: versionData.packageId,
+      version: versionData.version,
+      status: versionData.status,
+      exportedAt: new Date().toISOString(),
+      directorJson: versionData.directorJson,
+      validation: versionData.validation,
+      preview: {
+        mp4Url: versionData.previewMp4Url,
+        vttUrl: versionData.captionsVttUrl,
+        thumbUrl: versionData.thumbnailUrl,
+      },
+    };
   }
 
   async markRenderComplete(

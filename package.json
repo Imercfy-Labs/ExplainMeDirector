@@ -9,6 +9,10 @@
     "build": "npm run build --workspaces --if-present",
     "dev:api": "npm run start:dev -w apps/api",
     "dev:web": "npm run dev -w apps/admin-web",
-    "build:shared": "npm run build -w packages/shared"
+    "build:shared": "npm run build -w packages/shared",
+    "copy-shared": "node scripts/copy-shared-for-functions.js",
+    "predeploy:functions": "npm run build:shared && npm run copy-shared",
+    "preinstall": "node -e \"try{require('fs').cpSync('packages/shared','apps/functions/shared',{recursive:true})}catch(e){}\"",
+    "postinstall": "npm run build:shared && npm run copy-shared"
   }
 }

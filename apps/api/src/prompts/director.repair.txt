@@ -1,0 +1,8 @@
+The previous JSON failed schema validation. Fix the following errors and output only the corrected JSON object, nothing else.
+
+Validation errors:
+{{ajvErrors}}
+
+Original context: Subject {{subject}}, Grade {{grade}}, Lesson {{lessonTitle}}, Concept {{conceptTitle}}, target {{targetDurationSec}}s.
+
+Output only the valid JSON object.

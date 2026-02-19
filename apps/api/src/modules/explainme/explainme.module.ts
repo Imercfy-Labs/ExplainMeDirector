@@ -3,6 +3,8 @@ import { BullModule } from '@nestjs/bullmq';
 import { FirebaseModule } from './firebase.module';
 import { ExplainMeController } from './explainme.controller';
 import { ExplainMeService } from './explainme.service';
+import { GeminiService } from './gemini.service';
+import { StorageService } from './storage.service';
 import { RenderQueue } from './bull/render.queue';
 import { RenderWorker } from './bull/render.worker';
 import { RENDER_QUEUE_NAME } from './bull/render.queue';
@@ -20,6 +22,6 @@ import { RENDER_QUEUE_NAME } from './bull/render.queue';
     BullModule.registerQueue({ name: RENDER_QUEUE_NAME }),
   ],
   controllers: [ExplainMeController],
-  providers: [ExplainMeService, RenderQueue, RenderWorker],
+  providers: [ExplainMeService, GeminiService, StorageService, RenderQueue, RenderWorker],
 })
 export class ExplainMeModule {}

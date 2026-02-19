@@ -1,0 +1,13 @@
+Create a Director JSON for an educational short video.
+
+Subject: {{subject}}
+Grade: {{grade}}
+Lesson: {{lessonTitle}}
+Concept: {{conceptTitle}}
+Language: {{language}}
+Target duration (seconds): {{targetDurationSec}}
+
+Concept text to teach:
+{{conceptText}}
+
+Output only the JSON object, nothing else.
