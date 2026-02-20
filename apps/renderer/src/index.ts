@@ -39,6 +39,15 @@ app.get("/health", (req, res) => {
   res.status(200).json({ status: "ok" });
 });
 
+app.get("/status", (req, res) => {
+  res.status(200).json({ 
+    status: "ok",
+    uptime: process.uptime(),
+    memory: process.memoryUsage(),
+    timestamp: new Date().toISOString(),
+  });
+});
+
 app.listen(port, () => {
   console.log(`Renderer service listening on port ${port}`);
 });

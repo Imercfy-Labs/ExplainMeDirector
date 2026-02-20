@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, ConflictException, HttpException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, HttpException, InternalServerErrorException } from '@nestjs/common';
 import * as admin from 'firebase-admin';
 import { FirebaseService } from './firebase.service';
 import Ajv from 'ajv';
@@ -213,13 +213,22 @@ export class ExplainMeService {
   }
 
   async getVersion(packageId: string, version: number) {
-    const ref = this.firebase.versionRef(packageId, version);
-    const snap = await ref.get();
-    if (!snap.exists) {
-      throw new NotFoundException(`Version ${packageId}/v${version} not found`);
+    try {
+      const ref = this.firebase.versionRef(packageId, version);
+      const snap = await ref.get();
+      if (!snap.exists) {
+        throw new NotFoundException(`Version ${packageId}/v${version} not found`);
+      }
+      const data = snap.data();
+      return this.mapVersionDoc((data ?? {}) as Record<string, unknown>, packageId, version);
+    } catch (error) {
+      if (error instanceof NotFoundException) {
+        throw error;
+      }
+      const errorMsg = error instanceof Error ? error.message : String(error);
+      console.error(`[ExplainMeService] Error fetching version ${packageId}/v${version}:`, errorMsg);
+      throw new InternalServerErrorException(`Failed to fetch version data: ${errorMsg}`);
     }
-    const data = snap.data();
-    return this.mapVersionDoc((data ?? {}) as Record<string, unknown>, packageId, version);
   }
 
   private mapVersionDoc(data: Record<string, unknown>, packageId: string, version: number) {
@@ -631,13 +640,64 @@ export class ExplainMeService {
     if (data.status !== VersionStatus.APPROVED) {
       throw new BadRequestException('Only APPROVED versions can be rendered');
     }
-    const jobId = await this.renderQueue.add(packageId, version, profile);
-    await this.createJob(packageId, version, jobId, JOB_TYPE.RENDER, JOB_STATUS.QUEUED);
-    await ref.update({
-      status: VersionStatus.RENDERING,
-      updatedAt: new Date(),
-    });
-    return { ok: true, status: VersionStatus.RENDERING, jobId };
+    
+    // #region agent log
+    const fs = require('fs');
+    const path = require('path');
+    const possibleLogPaths = [
+      path.resolve(__dirname, '../../../../debug-2cdf4d.log'),
+      path.resolve(__dirname, '../../../../../debug-2cdf4d.log'),
+      path.join(process.cwd(), 'debug-2cdf4d.log'),
+      path.join(process.cwd(), '../../debug-2cdf4d.log'),
+    ];
+    const logLine = JSON.stringify({ sessionId: '2cdf4d', location: 'explainme.service.ts:triggerRender', message: 'triggerRender called', data: { packageId, version, profile, status: data.status }, timestamp: Date.now(), hypothesisId: 'C' }) + '\n';
+    for (const logPath of possibleLogPaths) {
+      try { fs.appendFileSync(logPath, logLine, 'utf8'); break; } catch (e) {}
+    }
+    // #endregion
+    
+    console.log(`[ExplainMeService] Triggering render for package ${packageId}, version ${version}, profile ${profile}`);
+    
+    let jobId: string;
+    try {
+      console.log(`[ExplainMeService] Adding job to render queue...`);
+      jobId = await this.renderQueue.add(packageId, version, profile);
+      console.log(`[ExplainMeService] Job ${jobId} successfully queued`);
+      // #region agent log
+      const logLine2 = JSON.stringify({ sessionId: '2cdf4d', location: 'explainme.service.ts:triggerRender', message: 'Job queued successfully', data: { jobId }, timestamp: Date.now(), hypothesisId: 'C' }) + '\n';
+      for (const logPath of possibleLogPaths) {
+        try { fs.appendFileSync(logPath, logLine2, 'utf8'); break; } catch (e) {}
+      }
+      // #endregion
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      console.error(`[ExplainMeService] Failed to queue render job: ${errorMessage}`, error instanceof Error ? error.stack : undefined);
+      // #region agent log
+      const logLine3 = JSON.stringify({ sessionId: '2cdf4d', location: 'explainme.service.ts:triggerRender', message: 'Failed to queue job', data: { error: errorMessage }, timestamp: Date.now(), hypothesisId: 'A,C' }) + '\n';
+      for (const logPath of possibleLogPaths) {
+        try { fs.appendFileSync(logPath, logLine3, 'utf8'); break; } catch (e) {}
+      }
+      // #endregion
+      throw new InternalServerErrorException(`Failed to queue render job: ${errorMessage}. Check Redis connection.`);
+    }
+    
+    try {
+      console.log(`[ExplainMeService] Creating job document in Firestore for ${jobId}`);
+      await this.createJob(packageId, version, jobId, JOB_TYPE.RENDER, JOB_STATUS.QUEUED);
+      
+      console.log(`[ExplainMeService] Updating version status to RENDERING for ${packageId}/v${version}`);
+      await ref.update({
+        status: VersionStatus.RENDERING,
+        updatedAt: new Date(),
+      });
+      
+      console.log(`[ExplainMeService] Render triggered successfully. Job ${jobId} is queued and version status updated to RENDERING`);
+      return { ok: true, status: VersionStatus.RENDERING, jobId };
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      console.error(`[ExplainMeService] Failed to create job document or update version status: ${errorMessage}`, error instanceof Error ? error.stack : undefined);
+      throw new InternalServerErrorException(`Failed to initialize render job: ${errorMessage}`);
+    }
   }
 
   async getExportManifest(packageId: string, version: number) {

@@ -1,9 +1,15 @@
-import * as ffmpeg from "fluent-ffmpeg";
+import ffmpeg from "fluent-ffmpeg";
 import * as fs from "fs";
 import * as path from "path";
 import * as tmp from "tmp";
 import { Storage } from "@google-cloud/storage";
-import type { DirectorJson } from "@explainme/shared";
+import type { DirectorJson, DirectorSegment } from "@explainme/shared";
+import { downloadImage, downloadAudio } from "./downloader";
+import { generateTtsIfNeeded } from "./tts";
+import { generateAssSubtitle, getAssSubtitlePath } from "./subtitles";
+import { renderSegment, getSegmentOutputPath } from "./segmentRenderer";
+import { concatenateSegments } from "./concat";
+import { generateVttCaptions } from "./vtt";
 
 const CANVAS_WIDTH = 1080;
 const CANVAS_HEIGHT = 1920; // 9:16 aspect ratio
@@ -33,52 +39,145 @@ export async function renderVideo(
   const tmpDir = tmp.dirSync({ unsafeCleanup: true });
   const workDir = tmpDir.name;
 
+  // Overall render timeout tracking
+  const RENDER_START_TIME = Date.now();
+  const MAX_RENDER_TIME_MS = 600000; // 10 minutes total
+
+  // Check timeout helper function
+  const checkTimeout = () => {
+    const elapsed = Date.now() - RENDER_START_TIME;
+    if (elapsed > MAX_RENDER_TIME_MS) {
+      throw new Error(`Render timeout: Exceeded ${MAX_RENDER_TIME_MS}ms (${MAX_RENDER_TIME_MS / 60000} minutes). Elapsed: ${elapsed}ms (${Math.round(elapsed / 60000)} minutes)`);
+    }
+  };
+
   try {
-    // Download all segment images and audio files
-    const segmentFiles: Array<{ imagePath: string; audioPath: string; duration: number; subtitleText?: string }> = [];
+    console.log(`[Renderer] Starting video rendering for package ${packageId}, version ${version}`);
+    console.log(`[Renderer] Processing ${directorJson.segments.length} segments...`);
+    console.log(`[Renderer] Overall timeout: ${MAX_RENDER_TIME_MS}ms (${MAX_RENDER_TIME_MS / 60000} minutes)`);
 
-    for (const segment of directorJson.segments) {
-      if (!segment.imageUrl || !segment.audioUrl) {
-        throw new Error(`Segment ${segment.segmentId} missing imageUrl or audioUrl`);
+    // Step 1: Download all segment images and audio files
+    const segmentAssets: Array<{
+      segment: DirectorSegment;
+      imagePath: string;
+      audioPath: string;
+      assPath: string;
+      segmentOutputPath: string;
+    }> = [];
+
+    for (let i = 0; i < directorJson.segments.length; i++) {
+      checkTimeout(); // Check timeout before processing each segment
+      
+      const segment = directorJson.segments[i];
+      const segmentPrepStartTime = Date.now();
+      console.log(`\n[Renderer] Processing segment ${i + 1}/${directorJson.segments.length}: ${segment.segmentId}`);
+
+      try {
+        // Download image
+        if (!segment.imageUrl) {
+          throw new Error(`Segment ${segment.segmentId} missing imageUrl`);
+        }
+        const imageDownloadStart = Date.now();
+        const imagePath = await downloadImage(segment.imageUrl, segment.segmentId, workDir);
+        console.log(`[Renderer] Downloaded image for segment ${segment.segmentId} in ${Date.now() - imageDownloadStart}ms`);
+
+        // Download or generate audio
+        let audioPath: string;
+        const audioStart = Date.now();
+        if (segment.audioUrl) {
+          const downloadedAudio = await downloadAudio(segment.audioUrl, segment.segmentId, workDir);
+          if (!downloadedAudio) {
+            throw new Error(`Failed to download audio for segment ${segment.segmentId}`);
+          }
+          audioPath = downloadedAudio;
+          console.log(`[Renderer] Downloaded audio for segment ${segment.segmentId} in ${Date.now() - audioStart}ms`);
+        } else {
+          // Generate TTS for missing audio
+          audioPath = await generateTtsIfNeeded(segment, workDir);
+          console.log(`[Renderer] Generated TTS for segment ${segment.segmentId} in ${Date.now() - audioStart}ms`);
+        }
+
+        // Generate ASS subtitle file
+        const assPath = getAssSubtitlePath(segment.segmentId, workDir);
+        generateAssSubtitle(segment, assPath);
+
+        // Get segment output path
+        const segmentOutputPath = getSegmentOutputPath(segment, i, workDir);
+
+        segmentAssets.push({
+          segment,
+          imagePath,
+          audioPath,
+          assPath,
+          segmentOutputPath,
+        });
+
+        const segmentPrepDuration = Date.now() - segmentPrepStartTime;
+        console.log(`[Renderer] Prepared segment ${i + 1}/${directorJson.segments.length} in ${segmentPrepDuration}ms`);
+      } catch (error) {
+        const segmentPrepDuration = Date.now() - segmentPrepStartTime;
+        console.error(`[Renderer] FAILED to prepare segment ${i + 1}/${directorJson.segments.length} after ${segmentPrepDuration}ms:`, error);
+        throw new Error(`Failed to prepare segment ${segment.segmentId}: ${error instanceof Error ? error.message : String(error)}`);
       }
-
-      const imagePath = path.join(workDir, `${segment.segmentId}.png`);
-      const audioPath = path.join(workDir, `${segment.segmentId}.mp3`);
-
-      // Download image from Firebase Storage
-      const imageUrl = segment.imageUrl;
-      const imageBuffer = await downloadFromStorageOrUrl(storage, imageUrl, imagePath);
-      fs.writeFileSync(imagePath, imageBuffer);
-
-      // Download audio from Firebase Storage
-      const audioUrl = segment.audioUrl;
-      const audioBuffer = await downloadFromStorageOrUrl(storage, audioUrl, audioPath);
-      fs.writeFileSync(audioPath, audioBuffer);
-
-      segmentFiles.push({
-        imagePath,
-        audioPath,
-        duration: segment.durationSec,
-        subtitleText: segment.subtitleText,
-      });
     }
 
-    // Generate VTT captions file
-    const vttPath = path.join(workDir, "captions.vtt");
-    generateVttFile(segmentFiles, vttPath);
+    // Step 2: Render each segment individually with Ken Burns + ASS + overlays
+    console.log(`\n[Renderer] Rendering ${segmentAssets.length} segments...`);
+    const segmentPaths: string[] = [];
+    for (let i = 0; i < segmentAssets.length; i++) {
+      checkTimeout(); // Check timeout before rendering each segment
+      
+      const asset = segmentAssets[i];
+      const segmentStartTime = Date.now();
+      
+      try {
+        console.log(`[Renderer] Starting segment ${i + 1}/${segmentAssets.length}: ${asset.segment.segmentId}`);
+        await renderSegment(
+          asset.segment,
+          asset.imagePath,
+          asset.audioPath,
+          asset.assPath,
+          asset.segmentOutputPath,
+          workDir
+        );
+        const segmentDuration = Date.now() - segmentStartTime;
+        console.log(`[Renderer] Completed segment ${i + 1}/${segmentAssets.length} in ${segmentDuration}ms (${Math.round(segmentDuration / 1000)}s)`);
+        segmentPaths.push(asset.segmentOutputPath);
+      } catch (error) {
+        const segmentDuration = Date.now() - segmentStartTime;
+        console.error(`[Renderer] FAILED segment ${i + 1}/${segmentAssets.length} after ${segmentDuration}ms (${Math.round(segmentDuration / 1000)}s):`, error);
+        throw new Error(`Segment ${asset.segment.segmentId} failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
 
-    // Composite video segments
-    const outputMp4Path = path.join(workDir, "preview.mp4");
-    await compositeVideo(segmentFiles, outputMp4Path);
+    // Step 3: Concatenate segment MP4s using concat demuxer
+    checkTimeout(); // Check timeout before concatenation
+    console.log(`[Renderer] Concatenating ${segmentPaths.length} segments...`);
+    const concatStartTime = Date.now();
+    const outputMp4Path = path.join(workDir, "final.mp4");
+    await concatenateSegments(segmentPaths, outputMp4Path);
+    console.log(`[Renderer] Concatenation completed in ${Date.now() - concatStartTime}ms`);
 
-    // Generate thumbnail from mid-frame
+    // Step 4: Generate thumbnail at 40% duration
+    checkTimeout(); // Check timeout before thumbnail generation
+    console.log(`[Renderer] Generating thumbnail...`);
+    const thumbStartTime = Date.now();
     const thumbPath = path.join(workDir, "thumb.jpg");
     await generateThumbnail(outputMp4Path, thumbPath);
+    console.log(`[Renderer] Thumbnail generated in ${Date.now() - thumbStartTime}ms`);
 
-    // Calculate total duration
-    const totalDurationMs = segmentFiles.reduce((sum, seg) => sum + seg.duration * 1000, 0);
+    // Step 5: Generate VTT captions file
+    console.log(`[Renderer] Generating VTT captions...`);
+    const vttPath = path.join(workDir, "captions.vtt");
+    generateVttCaptions(directorJson.segments, vttPath);
 
-    // Upload to Firebase Storage
+    // Step 6: Calculate total duration
+    const totalDurationMs = directorJson.segments.reduce((sum, seg) => sum + (seg.durationSec || 5.0) * 1000, 0);
+
+    // Step 7: Upload to Firebase Storage
+    checkTimeout(); // Check timeout before upload
+    console.log(`[Renderer] Uploading files to Firebase Storage...`);
+    const uploadStartTime = Date.now();
     const previewMp4Path = `explainme/${packageId}/v${version}/preview/preview.mp4`;
     const previewVttPath = `explainme/${packageId}/v${version}/preview/captions.vtt`;
     const previewThumbPath = `explainme/${packageId}/v${version}/preview/thumb.jpg`;
@@ -92,6 +191,9 @@ export async function renderVideo(
     await bucket.file(previewVttPath).makePublic();
     await bucket.file(previewThumbPath).makePublic();
 
+    const totalRenderTime = Date.now() - RENDER_START_TIME;
+    console.log(`[Renderer] ✓ Video rendering complete! Total time: ${totalRenderTime}ms (${Math.round(totalRenderTime / 1000)}s)`);
+
     return {
       mp4Path: `gs://${bucketName}/${previewMp4Path}`,
       vttPath: `gs://${bucketName}/${previewVttPath}`,
@@ -102,128 +204,67 @@ export async function renderVideo(
       videoCodec: "h264",
       audioCodec: "aac",
     };
+  } catch (error) {
+    const totalRenderTime = Date.now() - RENDER_START_TIME;
+    console.error(`[Renderer] Render failed after ${totalRenderTime}ms (${Math.round(totalRenderTime / 1000)}s):`, error);
+    throw error;
   } finally {
     tmpDir.removeCallback();
   }
 }
 
-async function downloadFromStorageOrUrl(storage: Storage, url: string, localPath: string): Promise<Buffer> {
-  // Check if it's a gs:// URL
-  if (url.startsWith("gs://")) {
-    const match = url.match(/^gs:\/\/([^\/]+)\/(.+)$/);
-    if (!match) throw new Error(`Invalid gs:// URL: ${url}`);
-    const [, bucketName, filePath] = match;
-    const file = storage.bucket(bucketName).file(filePath);
-    const [buffer] = await file.download();
-    return buffer;
-  }
-
-  // Check if it's a storage.googleapis.com URL
-  if (url.includes("storage.googleapis.com")) {
-    const match = url.match(/https:\/\/storage\.googleapis\.com\/([^\/]+)\/(.+)$/);
-    if (!match) throw new Error(`Invalid storage URL: ${url}`);
-    const [, bucketName, filePath] = match;
-    const file = storage.bucket(bucketName).file(filePath);
-    const [buffer] = await file.download();
-    return buffer;
-  }
-
-  // Otherwise, fetch via HTTP
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`Failed to download ${url}: ${response.status} ${response.statusText}`);
-  }
-  const arrayBuffer = await response.arrayBuffer();
-  return Buffer.from(arrayBuffer);
-}
-
-function generateVttFile(
-  segments: Array<{ duration: number; subtitleText?: string }>,
-  outputPath: string,
-): void {
-  let vttContent = "WEBVTT\n\n";
-  let currentTime = 0;
-
-  for (const segment of segments) {
-    const startTime = formatVttTime(currentTime);
-    currentTime += segment.duration;
-    const endTime = formatVttTime(currentTime);
-
-    const text = segment.subtitleText || "";
-    vttContent += `${startTime} --> ${endTime}\n${text}\n\n`;
-  }
-
-  fs.writeFileSync(outputPath, vttContent);
-}
-
-function formatVttTime(seconds: number): string {
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  const secs = Math.floor(seconds % 60);
-  const millis = Math.floor((seconds % 1) * 1000);
-  return `${hours.toString().padStart(2, "0")}:${minutes.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}.${millis.toString().padStart(3, "0")}`;
-}
-
-async function compositeVideo(
-  segments: Array<{ imagePath: string; audioPath: string; duration: number }>,
-  outputPath: string,
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    let command = ffmpeg();
-
-    // Add all segments
-    for (const segment of segments) {
-      command = command
-        .input(segment.imagePath)
-        .inputOptions(["-loop", "1", "-t", segment.duration.toString()])
-        .input(segment.audioPath);
-    }
-
-    // Complex filter to overlay images and audio
-    // Inputs are added sequentially: image0(0), audio0(1), image1(2), audio1(3), ...
-    // So video inputs are at even indices (0, 2, 4...) and audio at odd indices (1, 3, 5...)
-    const filterComplex: string[] = [];
-
-    // Scale and pad images to canvas size
-    for (let i = 0; i < segments.length; i++) {
-      const videoInputIndex = i * 2; // Even indices: 0, 2, 4...
-      filterComplex.push(
-        `[${videoInputIndex}]scale=${CANVAS_WIDTH}:${CANVAS_HEIGHT}:force_original_aspect_ratio=decrease,pad=${CANVAS_WIDTH}:${CANVAS_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black[v${i}]`,
-      );
-    }
-
-    // Concatenate video segments
-    const concatInputs = segments.map((_, i) => `[v${i}]`).join("");
-    filterComplex.push(`${concatInputs}concat=n=${segments.length}:v=1:a=0[outv]`);
-
-    // Mix audio tracks - audio inputs are at odd indices (1, 3, 5...)
-    const audioInputs = segments.map((_, i) => `[${i * 2 + 1}]`).join("");
-    filterComplex.push(`${audioInputs}amix=inputs=${segments.length}:duration=longest[outa]`);
-
-    command
-      .complexFilter(filterComplex)
-      .outputOptions(["-map", "[outv]", "-map", "[outa]"])
-      .videoCodec("libx264")
-      .audioCodec("aac")
-      .outputFPS(FPS)
-      .size(`${CANVAS_WIDTH}x${CANVAS_HEIGHT}`)
-      .output(outputPath)
-      .on("end", () => resolve())
-      .on("error", (err) => reject(err))
-      .run();
-  });
-}
-
 async function generateThumbnail(videoPath: string, outputPath: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    ffmpeg(videoPath)
+  const THUMBNAIL_TIMEOUT_MS = 60000; // 1 minute for thumbnail generation
+  let thumbnailCommand: ffmpeg.FfmpegCommand | null = null;
+  let timeoutId: NodeJS.Timeout | null = null;
+  let isResolved = false;
+
+  const thumbnailPromise = new Promise<void>((resolve, reject) => {
+    thumbnailCommand = ffmpeg(videoPath)
       .screenshots({
-        timestamps: ["50%"], // Mid-frame
+        timestamps: ["40%"], // Extract at 40% duration (not 50%)
         filename: path.basename(outputPath),
         folder: path.dirname(outputPath),
         size: `${CANVAS_WIDTH}x${CANVAS_HEIGHT}`,
       })
-      .on("end", () => resolve())
-      .on("error", (err) => reject(err));
+      .on("end", () => {
+        if (!isResolved) {
+          isResolved = true;
+          if (timeoutId) clearTimeout(timeoutId);
+          resolve();
+        }
+      })
+      .on("error", (err: Error) => {
+        if (!isResolved) {
+          isResolved = true;
+          if (timeoutId) clearTimeout(timeoutId);
+          reject(err);
+        }
+      });
   });
+
+  const timeoutPromise = new Promise<void>((_, reject) => {
+    timeoutId = setTimeout(() => {
+      if (!isResolved) {
+        isResolved = true;
+        console.error(`[Renderer] Thumbnail generation timeout after ${THUMBNAIL_TIMEOUT_MS}ms - killing FFmpeg process...`);
+        if (thumbnailCommand) {
+          try {
+            thumbnailCommand.kill('SIGKILL');
+            console.log(`[Renderer] FFmpeg thumbnail process killed`);
+          } catch (killError) {
+            console.error(`[Renderer] Failed to kill FFmpeg thumbnail process:`, killError);
+          }
+        }
+        reject(new Error(`Thumbnail generation timeout after ${THUMBNAIL_TIMEOUT_MS}ms`));
+      }
+    }, THUMBNAIL_TIMEOUT_MS);
+  });
+
+  try {
+    await Promise.race([thumbnailPromise, timeoutPromise]);
+  } catch (error) {
+    if (timeoutId) clearTimeout(timeoutId);
+    throw error;
+  }
 }

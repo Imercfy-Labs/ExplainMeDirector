@@ -21,7 +21,15 @@ async function bootstrap() {
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   app.setGlobalPrefix('api');
   const port = process.env.PORT ?? 3001;
+  
+  // Log Redis configuration for debugging
+  const redisHost = process.env.REDIS_HOST ?? 'localhost';
+  const redisPort = process.env.REDIS_PORT ?? '6379';
+  console.log(`[Bootstrap] Redis configuration: ${redisHost}:${redisPort}`);
+  console.log(`[Bootstrap] Starting API server...`);
+  
   await app.listen(port);
-  console.log(`API listening on http://localhost:${port}/api`);
+  console.log(`✓ API listening on http://localhost:${port}/api`);
+  console.log(`✓ RenderWorker should be initialized and ready to process jobs`);
 }
 bootstrap();

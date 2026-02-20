@@ -34,7 +34,9 @@ type Segment = {
 };
 
 const POLL_INTERVAL_MS = 2000;
-const MAX_POLL_ATTEMPTS = 30; // 60 seconds max (30 attempts * 2 seconds)
+// Increased timeout to accommodate longer renders (Cloud Run can take up to 1 hour per deployment config)
+// For 4 segments: ~30-90 seconds expected, but allow up to 10 minutes for safety
+const MAX_POLL_ATTEMPTS = 300; // 10 minutes max (300 attempts * 2 seconds)
 
 export default function DirectorPage() {
   const params = useParams();
@@ -150,11 +152,32 @@ export default function DirectorPage() {
 
   const handleRender = async () => {
     if (!packageId) return;
+    // #region agent log
+    fetch('http://127.0.0.1:7243/ingest/76338fb3-294a-4389-908a-b033d8c9f6df',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'2cdf4d'},body:JSON.stringify({sessionId:'2cdf4d',location:'page.tsx:handleRender',message:'handleRender called',data:{packageId,version},timestamp:Date.now(),hypothesisId:'C'})}).catch(()=>{});
+    // #endregion
     try {
-      await api.render(packageId, version, 'draft_low');
+      console.log(`[handleRender] Triggering render for package ${packageId}, version ${version}`);
+      const result = await api.render(packageId, version, 'draft_low');
+      console.log(`[handleRender] Render request successful:`, result);
+      // #region agent log
+      fetch('http://127.0.0.1:7243/ingest/76338fb3-294a-4389-908a-b033d8c9f6df',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'2cdf4d'},body:JSON.stringify({sessionId:'2cdf4d',location:'page.tsx:handleRender',message:'Render API call succeeded',data:{packageId,version,result},timestamp:Date.now(),hypothesisId:'C'})}).catch(()=>{});
+      // #endregion
       await fetchVersion();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Render failed');
+      const msg = e instanceof Error ? e.message : 'Render failed';
+      console.error(`[handleRender] Render failed:`, e);
+      // #region agent log
+      fetch('http://127.0.0.1:7243/ingest/76338fb3-294a-4389-908a-b033d8c9f6df',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'2cdf4d'},body:JSON.stringify({sessionId:'2cdf4d',location:'page.tsx:handleRender',message:'Render API call failed',data:{packageId,version,error:msg},timestamp:Date.now(),hypothesisId:'A,C'})}).catch(()=>{});
+      // #endregion
+      
+      // Provide user-friendly error messages
+      if (msg.includes('Redis') || msg.includes('connection') || msg.includes('ECONNREFUSED')) {
+        setError('Failed to start rendering: Cannot connect to Redis. Please ensure Redis is running and try again.');
+      } else if (msg.includes('APPROVED')) {
+        setError('Cannot render: Version must be APPROVED before rendering.');
+      } else {
+        setError(`Failed to start rendering: ${msg}`);
+      }
     }
   };
 

@@ -1,0 +1,31 @@
+{
+  "directorVersion": "1.0.0",
+  "language": "en",
+  "grade": 4,
+  "targetDurationSec": 45,
+  "globalRules": {},
+  "packageId": "test_pkg",
+  "version": 1,
+  "segments": [
+    {
+      "segmentId": "s1",
+      "role": "HOOK",
+      "startHintSec": 0,
+      "durationSec": 5,
+      "shot": { "type": "FULL_TUTOR" },
+      "narrationText": "Welcome to this lesson.",
+      "subtitleText": "Welcome to this lesson.",
+      "imageUrl": "https://picsum.photos/1920/1080"
+    },
+    {
+      "segmentId": "s2",
+      "role": "EXPLAIN",
+      "startHintSec": 5,
+      "durationSec": 15,
+      "shot": { "type": "HALF_TUTOR_VISUAL" },
+      "narrationText": "Let's learn something new today.",
+      "subtitleText": "Let's learn something new today.",
+      "imageUrl": "https://picsum.photos/1920/1080?random=2"
+    }
+  ]
+}

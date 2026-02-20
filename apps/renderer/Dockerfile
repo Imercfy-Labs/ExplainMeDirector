@@ -7,15 +7,27 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
-# Copy package files
+# Copy shared package first and build it
+COPY packages/shared ./packages/shared
+WORKDIR /app/packages/shared
+RUN npm install && npm run build
+
+# Return to app directory and copy package files
+WORKDIR /app
 COPY package*.json ./
-RUN npm ci --only=production
+
+# Install the local shared package first, then other dependencies
+RUN npm install ./packages/shared && npm install
 
 # Copy source code
-COPY . .
+COPY src ./src
+COPY tsconfig.json ./tsconfig.json
 
 # Build TypeScript
 RUN npm run build
+
+# Remove dev dependencies after build
+RUN npm prune --production
 
 # Expose port
 EXPOSE 8080

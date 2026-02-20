@@ -1,0 +1,32 @@
+{
+  "name": "@explainme/renderer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "render": "tsx src/index.ts",
+    "clean": "rm -rf tmp out lib",
+    "build": "tsc",
+    "dev": "tsx src/index.ts"
+  },
+  "engines": {
+    "node": "20"
+  },
+  "main": "lib/index.js",
+  "dependencies": {
+    "@explainme/shared": "file:../../packages/shared",
+    "@google-cloud/storage": "^7.0.0",
+    "@google-cloud/text-to-speech": "^6.0.0",
+    "fluent-ffmpeg": "^2.1.2",
+    "google-auth-library": "^9.15.1",
+    "tmp": "^0.2.1"
+  },
+  "devDependencies": {
+    "@types/fluent-ffmpeg": "^2.1.21",
+    "@types/node": "^20.0.0",
+    "@types/tmp": "^0.2.5",
+    "ts-node": "^10.9.2",
+    "tsx": "^4.7.0",
+    "typescript": "^5.3.0"
+  }
+}

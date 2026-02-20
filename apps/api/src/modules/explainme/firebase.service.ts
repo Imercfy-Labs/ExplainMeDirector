@@ -8,16 +8,36 @@ export class FirebaseService implements OnModuleInit {
   private firestore: admin.firestore.Firestore;
 
   onModuleInit() {
-    if (admin.apps.length === 0) {
-      if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
-        admin.initializeApp({ credential: admin.credential.applicationDefault() });
-      } else if (process.env.FIREBASE_PROJECT_ID) {
-        admin.initializeApp({ projectId: process.env.FIREBASE_PROJECT_ID });
-      } else {
-        admin.initializeApp({ projectId: 'demo-explainme' });
-          }
+    try {
+      if (admin.apps.length === 0) {
+        if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+          admin.initializeApp({ credential: admin.credential.applicationDefault() });
+          console.log('[FirebaseService] Initialized with credentials from GOOGLE_APPLICATION_CREDENTIALS');
+        } else if (process.env.FIREBASE_PROJECT_ID) {
+          admin.initializeApp({ projectId: process.env.FIREBASE_PROJECT_ID });
+          console.log(`[FirebaseService] Initialized with project ID: ${process.env.FIREBASE_PROJECT_ID}`);
+        } else {
+          admin.initializeApp({ projectId: 'demo-explainme' });
+          console.log('[FirebaseService] Initialized with default project ID: demo-explainme');
+        }
+      }
+      this.firestore = admin.firestore();
+      
+      // Configure Firestore emulator if specified
+      if (process.env.FIRESTORE_EMULATOR_HOST) {
+        this.firestore.settings({
+          host: process.env.FIRESTORE_EMULATOR_HOST,
+          ssl: false,
+        });
+        console.log(`[FirebaseService] Using Firestore emulator at ${process.env.FIRESTORE_EMULATOR_HOST}`);
+      }
+      
+      console.log('[FirebaseService] Firebase initialized successfully');
+    } catch (error) {
+      const errorMsg = error instanceof Error ? error.message : String(error);
+      console.error('[FirebaseService] Failed to initialize Firebase:', errorMsg);
+      throw error;
     }
-    this.firestore = admin.firestore();
   }
 
   getFirestore(): admin.firestore.Firestore {

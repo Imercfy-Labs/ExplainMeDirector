@@ -9,7 +9,9 @@
     "start": "npm run shell",
     "deploy": "firebase deploy --only functions",
     "logs": "firebase functions:log",
-    "check-config": "npx ts-node scripts/check-config.ts"
+    "check-config": "npx ts-node scripts/check-config.ts",
+    "verify:renderer-health": "npx ts-node scripts/verify-renderer-health.ts",
+    "verify:renderer-config": "npx ts-node scripts/verify-renderer-config.ts"
   },
   "engines": {
     "node": "20"

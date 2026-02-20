@@ -124,7 +124,40 @@ export class ExplainMeController {
     @Param('version', ParseIntPipe) version: number,
     @Body() dto: RenderDto,
   ) {
-    return this.explainMe.triggerRender(packageId, version, dto.profile);
+    // #region agent log
+    const fs = require('fs');
+    const path = require('path');
+    const possibleLogPaths = [
+      path.resolve(__dirname, '../../../../debug-2cdf4d.log'),
+      path.resolve(__dirname, '../../../../../debug-2cdf4d.log'),
+      path.join(process.cwd(), 'debug-2cdf4d.log'),
+      path.join(process.cwd(), '../../debug-2cdf4d.log'),
+    ];
+    const logLine = JSON.stringify({ sessionId: '2cdf4d', location: 'explainme.controller.ts:render', message: 'Render endpoint called', data: { packageId, version, profile: dto.profile }, timestamp: Date.now(), hypothesisId: 'C' }) + '\n';
+    for (const logPath of possibleLogPaths) {
+      try { fs.appendFileSync(logPath, logLine, 'utf8'); break; } catch (e) {}
+    }
+    // #endregion
+    console.log(`[Controller] Render endpoint called for ${packageId}/v${version} with profile ${dto.profile}`);
+    try {
+      const result = await this.explainMe.triggerRender(packageId, version, dto.profile);
+      // #region agent log
+      const logLine2 = JSON.stringify({ sessionId: '2cdf4d', location: 'explainme.controller.ts:render', message: 'triggerRender returned successfully', data: { packageId, version, result }, timestamp: Date.now(), hypothesisId: 'C' }) + '\n';
+      for (const logPath of possibleLogPaths) {
+        try { fs.appendFileSync(logPath, logLine2, 'utf8'); break; } catch (e) {}
+      }
+      // #endregion
+      return result;
+    } catch (error) {
+      // #region agent log
+      const errorMsg = error instanceof Error ? error.message : String(error);
+      const logLine3 = JSON.stringify({ sessionId: '2cdf4d', location: 'explainme.controller.ts:render', message: 'triggerRender threw error', data: { packageId, version, error: errorMsg }, timestamp: Date.now(), hypothesisId: 'C' }) + '\n';
+      for (const logPath of possibleLogPaths) {
+        try { fs.appendFileSync(logPath, logLine3, 'utf8'); break; } catch (e) {}
+      }
+      // #endregion
+      throw error;
+    }
   }
 
   @Post('packages/:packageId/versions/:version/render-complete')

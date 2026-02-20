@@ -1,0 +1,12 @@
+node_modules/
+lib/
+tmp/
+out/
+*.log
+.env
+*.mp4
+*.mp3
+*.ass
+*.vtt
+*.jpg
+*.png
